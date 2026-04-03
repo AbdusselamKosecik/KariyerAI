@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="KariyerAI.API/KariyerAI.API.csproj" />
+  <Project Path="KariyerAI.Application/KariyerAI.Application.csproj" />
+  <Project Path="KariyerAI.Domain/KariyerAI.Domain.csproj" />
+  <Project Path="KariyerAI.Infrastructure/KariyerAI.Infrastructure.csproj" />
+  <Project Path="KariyerAI.Tests/KariyerAI.Tests.csproj" />
+</Solution>

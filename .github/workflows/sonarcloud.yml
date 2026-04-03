@@ -1,0 +1,73 @@
+name: SonarCloud Analysis
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main]
+
+jobs:
+  sonarcloud:
+    name: SonarCloud
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install SonarScanner
+        run: dotnet tool install --global dotnet-sonarscanner
+
+      - name: Install dependencies
+        run: |
+          cd src && dotnet restore
+          cd ../frontend && npm ci
+
+      - name: Begin SonarScanner
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          cd src
+          dotnet sonarscanner begin \
+            /k:"AbdusselamKosecik_KariyerAI" \
+            /o:"abdusselamkosecik" \
+            /d:sonar.host.url="https://sonarcloud.io" \
+            /d:sonar.token="${SONAR_TOKEN}" \
+            /d:sonar.cs.opencover.reportsPaths="KariyerAI.Tests/TestResults/coverage.opencover.xml" \
+            /d:sonar.cs.vstest.reportsPaths="KariyerAI.Tests/TestResults/*.trx" \
+            /d:sonar.exclusions="**/bin/**,**/obj/**,**/Migrations/**"
+
+      - name: Build
+        run: cd src && dotnet build --no-restore
+
+      - name: Test with coverage
+        run: |
+          cd src
+          dotnet test KariyerAI.Tests/KariyerAI.Tests.csproj \
+            --no-build \
+            --logger "trx;LogFileName=results.trx" \
+            --results-directory KariyerAI.Tests/TestResults \
+            /p:CollectCoverage=true \
+            /p:CoverletOutputFormat=opencover \
+            /p:CoverletOutput=TestResults/coverage.opencover.xml
+
+      - name: Frontend build
+        run: cd frontend && npm run build
+
+      - name: End SonarScanner
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          cd src
+          dotnet sonarscanner end /d:sonar.token="${SONAR_TOKEN}"

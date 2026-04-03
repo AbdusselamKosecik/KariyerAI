@@ -1,0 +1,6 @@
+@KariyerAI.API_HostAddress = http://localhost:5056
+
+GET {{KariyerAI.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

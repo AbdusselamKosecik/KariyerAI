@@ -1,0 +1,319 @@
+services:
+
+  # ===== 1. PostgreSQL =====
+  postgres:
+    image: postgres:16-alpine
+    container_name: kariyerai-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kariyerai-network
+
+  # ===== Pgpool-II (connection pool + load balancer) =====
+  pgpool:
+    image: public.ecr.aws/bitnami/pgpool:4
+    container_name: kariyerai-pgpool
+    environment:
+      PGPOOL_BACKEND_NODES: "0:postgres:5432"
+      PGPOOL_SR_CHECK_USER: ${POSTGRES_USER}
+      PGPOOL_SR_CHECK_PASSWORD: ${POSTGRES_PASSWORD}
+      PGPOOL_SR_CHECK_PERIOD: "0"
+      PGPOOL_POSTGRES_USERNAME: ${POSTGRES_USER}
+      PGPOOL_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGPOOL_ADMIN_USERNAME: ${PGPOOL_ADMIN_USER:-pgpool}
+      PGPOOL_ADMIN_PASSWORD: ${PGPOOL_ADMIN_PASSWORD:-pgpool}
+      PGPOOL_ENABLE_LOAD_BALANCING: "yes"
+      PGPOOL_NUM_INIT_CHILDREN: ${PGPOOL_NUM_INIT_CHILDREN:-32}
+      PGPOOL_MAX_POOL: ${PGPOOL_MAX_POOL:-4}
+      PGPOOL_CHILD_LIFE_TIME: ${PGPOOL_CHILD_LIFE_TIME:-300}
+      PGPOOL_CONNECTION_LIFE_TIME: ${PGPOOL_CONNECTION_LIFE_TIME:-600}
+      PGPOOL_CLIENT_IDLE_LIMIT: ${PGPOOL_CLIENT_IDLE_LIMIT:-0}
+      PGPOOL_ENABLE_LOG_PER_NODE_STATEMENT: "no"
+      PGPOOL_LOG_CONNECTIONS: "no"
+      PGPOOL_LOG_HOSTNAME: "no"
+      PGPOOL_BACKEND_APPLICATION_NAMES: "kariyerai"
+    ports:
+      - "${PGPOOL_PORT:-9999}:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/5432'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kariyerai-network
+
+  # ===== 2. Dragonfly (Redis-compatible) =====
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    container_name: kariyerai-dragonfly
+    command: dragonfly --requirepass ${DRAGONFLY_PASSWORD}
+    ports:
+      - "${DRAGONFLY_PORT:-6379}:6379"
+    volumes:
+      - dragonfly_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${DRAGONFLY_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kariyerai-network
+
+  # ===== 3. Elasticsearch =====
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ES_VERSION:-8.17.0}
+    container_name: kariyerai-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - "ES_JAVA_OPTS=${ES_JAVA_OPTS:--Xms512m -Xmx512m}"
+      - cluster.name=${ES_CLUSTER_NAME:-kariyerai-cluster}
+    ports:
+      - "${ES_PORT:-9200}:9200"
+      - "${ES_TRANSPORT_PORT:-9300}:9300"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks:
+      - kariyerai-network
+
+  # ===== 4. Seq (structured logging) =====
+  seq:
+    image: datalust/seq:latest
+    container_name: kariyerai-seq
+    environment:
+      - ACCEPT_EULA=Y
+      - SEQ_FIRSTRUN_ADMINPASSWORD=${SEQ_ADMIN_PASSWORD}
+    ports:
+      - "${SEQ_INGESTION_PORT:-5341}:5341"
+      - "${SEQ_UI_PORT:-8081}:80"
+    volumes:
+      - seq_data:/data
+    networks:
+      - kariyerai-network
+
+  # ===== 5. MinIO (S3-compatible object storage) =====
+  minio:
+    image: minio/minio:latest
+    container_name: kariyerai-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_PROMETHEUS_AUTH_TYPE: public
+    ports:
+      - "${MINIO_API_PORT:-9010}:9000"
+      - "${MINIO_CONSOLE_PORT:-9011}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kariyerai-network
+
+  # ===== Exporters =====
+  pgpool-exporter:
+    image: pgpool/pgpool2_exporter:latest
+    container_name: kariyerai-pgpool-exporter
+    environment:
+      POSTGRES_USERNAME: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DATABASE: ${POSTGRES_DB}
+      PGPOOL_SERVICE: pgpool
+      PGPOOL_SERVICE_PORT: "5432"
+    ports:
+      - "${PGPOOL_EXPORTER_PORT:-9719}:9719"
+    depends_on:
+      pgpool:
+        condition: service_healthy
+    networks:
+      - kariyerai-network
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    container_name: kariyerai-postgres-exporter
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable"
+    ports:
+      - "${PG_EXPORTER_PORT:-9187}:9187"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - kariyerai-network
+
+  elasticsearch-exporter:
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:latest
+    container_name: kariyerai-es-exporter
+    command:
+      - '--es.uri=http://elasticsearch:9200'
+    ports:
+      - "${ES_EXPORTER_PORT:-9114}:9114"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - kariyerai-network
+
+  # ===== 6. Prometheus =====
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: kariyerai-prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}'
+      - '--web.enable-lifecycle'
+    depends_on:
+      - postgres-exporter
+      - elasticsearch-exporter
+    networks:
+      - kariyerai-network
+
+  # ===== 7. Jaeger (distributed tracing) =====
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: kariyerai-jaeger
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "${JAEGER_THRIFT_COMPACT_PORT:-6831}:6831/udp"
+      - "${JAEGER_THRIFT_BINARY_PORT:-6832}:6832/udp"
+      - "${JAEGER_COLLECTOR_PORT:-14268}:14268"
+      - "${JAEGER_ADMIN_PORT:-14269}:14269"
+      - "${JAEGER_UI_PORT:-16686}:16686"
+      - "${JAEGER_OTLP_GRPC_PORT:-4317}:4317"
+      - "${JAEGER_OTLP_HTTP_PORT:-4318}:4318"
+    networks:
+      - kariyerai-network
+
+  # ===== 8. Grafana =====
+  grafana:
+    image: grafana/grafana:latest
+    container_name: kariyerai-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+      - jaeger
+    networks:
+      - kariyerai-network
+
+  # ===== 9. Portainer =====
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: kariyerai-portainer
+    command: --admin-password '${PORTAINER_ADMIN_PASSWORD_HASH}'
+    ports:
+      - "${PORTAINER_PORT:-9443}:9443"
+      - "${PORTAINER_HTTP_PORT:-9000}:9000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    restart: unless-stopped
+    networks:
+      - kariyerai-network
+
+  # ===== API =====
+  api:
+    build:
+      context: ./src
+      dockerfile: KariyerAI.API/Dockerfile
+    container_name: kariyerai-api
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ConnectionStrings__DefaultConnection=Host=pgpool;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      - ConnectionStrings__Redis=dragonfly:6379,password=${DRAGONFLY_PASSWORD}
+      - Elasticsearch__Url=http://elasticsearch:9200
+      - Seq__Url=http://seq:5341
+      - MinIO__Endpoint=minio:9000
+      - MinIO__AccessKey=${MINIO_ROOT_USER}
+      - MinIO__SecretKey=${MINIO_ROOT_PASSWORD}
+      - MinIO__UseSSL=false
+      - MinIO__BucketName=kariyerai
+      - Cerebras__ApiKey=${CEREBRAS_API_KEY}
+      - Cerebras__BaseUrl=https://api.cerebras.ai
+      - Cerebras__Model=llama3.1-8b
+      - Jwt__Secret=${JWT_SECRET}
+      - Jwt__Issuer=${JWT_ISSUER}
+      - Jwt__Audience=${JWT_AUDIENCE}
+      - Jaeger__Endpoint=http://jaeger:4317
+    ports:
+      - "${API_PORT:-5056}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dragonfly:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kariyerai-network
+
+  # ===== Frontend =====
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: kariyerai-frontend
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - kariyerai-network
+
+networks:
+  kariyerai-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  dragonfly_data:
+  es_data:
+  seq_data:
+  minio_data:
+  prometheus_data:
+  grafana_data:
+  portainer_data:

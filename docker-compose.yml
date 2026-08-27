@@ -22,7 +22,7 @@ services:
 
   # ===== Pgpool-II (connection pool + load balancer) =====
   pgpool:
-    image: public.ecr.aws/bitnami/pgpool:4
+    image: soldevelo/pgpool:4.6
     container_name: kariyerai-pgpool
     environment:
       PGPOOL_BACKEND_NODES: "0:postgres:5432"

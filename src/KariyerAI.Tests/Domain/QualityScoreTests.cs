@@ -1,50 +1,147 @@
 using FluentAssertions;
-using KariyerAI.Domain.ValueObjects;
+using KariyerAI.Application.Services;
+using KariyerAI.Application.Services.QualityRules;
+using KariyerAI.Domain.Entities;
+using KariyerAI.Domain.Enums;
+using KariyerAI.Domain.Interfaces;
+using Moq;
 
 namespace KariyerAI.Tests.Domain;
 
 public class QualityScoreTests
 {
-    [Fact]
-    public void Calculate_AllFieldsPresent_NoProhibitedWords_Returns5()
+    private readonly Mock<ICacheService> _cacheServiceMock = new();
+
+    public QualityScoreTests()
     {
-        var score = QualityScore.Calculate(true, true, true, true);
+        _cacheServiceMock
+            .Setup(x => x.GetProhibitedWordsAsync())
+            .ReturnsAsync(Enumerable.Empty<string>());
+    }
+
+    private static QualityScoreCalculator CreateCalculator(IEnumerable<IQualityRule>? rules = null)
+    {
+        return new QualityScoreCalculator(rules ?? new IQualityRule[]
+        {
+            new WorkTypeRule(),
+            new SalaryRule(),
+            new BenefitsRule(),
+            new ProhibitedWordsRule()
+        });
+    }
+
+    private static Job CreateJob(
+        WorkTypeEnum? workType = null,
+        decimal? salary = null,
+        string? benefits = null)
+    {
+        return new Job
+        {
+            Id = Guid.CreateVersion7(),
+            CompanyId = Guid.CreateVersion7(),
+            PositionTitle = "Test Position",
+            Description = "Test Description",
+            Status = JobListingStatus.Draft,
+            WorkType = workType,
+            Salary = salary,
+            Benefits = benefits
+        };
+    }
+
+    [Fact]
+    public async Task Calculate_AllFieldsPresent_NoProhibitedWords_Returns5()
+    {
+        var calculator = CreateCalculator();
+        var job = CreateJob(WorkTypeEnum.FullTime, 30000m, "Yemek karti");
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
         score.Should().Be(5); // 1+1+1+2=5
     }
 
     [Fact]
-    public void Calculate_NoOptionalFields_NoProhibitedWords_Returns2()
+    public async Task Calculate_NoOptionalFields_NoProhibitedWords_Returns2()
     {
-        var score = QualityScore.Calculate(false, false, false, true);
+        var calculator = CreateCalculator();
+        var job = CreateJob();
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
         score.Should().Be(2); // 0+0+0+2=2
     }
 
     [Fact]
-    public void Calculate_AllFields_HasProhibitedWords_Returns3()
+    public async Task Calculate_AllFields_HasProhibitedWords_Returns3()
     {
-        var score = QualityScore.Calculate(true, true, true, false);
+        _cacheServiceMock
+            .Setup(x => x.GetProhibitedWordsAsync())
+            .ReturnsAsync(new[] { "test" });
+
+        var calculator = CreateCalculator();
+        var job = CreateJob(WorkTypeEnum.FullTime, 30000m, "Yemek karti");
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
         score.Should().Be(3); // 1+1+1+0=3
+        job.HasProhibitedWord.Should().BeTrue();
     }
 
     [Fact]
-    public void Calculate_NoFields_HasProhibitedWords_Returns0()
+    public async Task Calculate_NoFields_HasProhibitedWords_Returns0()
     {
-        var score = QualityScore.Calculate(false, false, false, false);
+        _cacheServiceMock
+            .Setup(x => x.GetProhibitedWordsAsync())
+            .ReturnsAsync(new[] { "test" });
+
+        var calculator = CreateCalculator();
+        var job = CreateJob();
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
         score.Should().Be(0); // 0+0+0+0=0
     }
 
-    [Theory]
-    [InlineData(true, false, false, true, 3)]   // 1+0+0+2=3
-    [InlineData(false, true, false, true, 3)]   // 0+1+0+2=3
-    [InlineData(false, false, true, true, 3)]   // 0+0+1+2=3
-    [InlineData(true, true, false, false, 2)]   // 1+1+0+0=2
-    [InlineData(true, false, true, false, 2)]   // 1+0+1+0=2
-    [InlineData(false, false, false, false, 0)] // 0+0+0+0=0
-    [InlineData(true, true, true, true, 5)]     // 1+1+1+2=5
-    public void Calculate_VariousCombinations_ReturnsExpectedScore(
-        bool hasWorkType, bool hasSalary, bool hasBenefits, bool hasNoProhibited, byte expected)
+    [Fact]
+    public async Task Calculate_OnlyWorkType_NoProhibitedWords_Returns3()
     {
-        var score = QualityScore.Calculate(hasWorkType, hasSalary, hasBenefits, hasNoProhibited);
-        score.Should().Be(expected);
+        var calculator = CreateCalculator();
+        var job = CreateJob(workType: WorkTypeEnum.FullTime);
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
+        score.Should().Be(3); // 1+0+0+2=3
+    }
+
+    [Fact]
+    public async Task Calculate_OnlySalary_NoProhibitedWords_Returns3()
+    {
+        var calculator = CreateCalculator();
+        var job = CreateJob(salary: 20000m);
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
+        score.Should().Be(3); // 0+1+0+2=3
+    }
+
+    [Fact]
+    public async Task Calculate_OnlyBenefits_NoProhibitedWords_Returns3()
+    {
+        var calculator = CreateCalculator();
+        var job = CreateJob(benefits: "Yemek karti");
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
+        score.Should().Be(3); // 0+0+1+2=3
+    }
+
+    [Fact]
+    public async Task Calculate_CustomRuleSet_OnlyCountsRegisteredRules()
+    {
+        var calculator = CreateCalculator(new IQualityRule[] { new WorkTypeRule(), new SalaryRule() });
+        var job = CreateJob(WorkTypeEnum.FullTime, 30000m, "Yemek karti");
+
+        var score = await calculator.CalculateAsync(job, _cacheServiceMock.Object);
+
+        score.Should().Be(2); // Only WorkType(1) + Salary(1)
     }
 }

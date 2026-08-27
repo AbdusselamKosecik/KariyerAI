@@ -1,30 +1,30 @@
+using KariyerAI.Application.Services.QualityRules;
 using KariyerAI.Domain.Entities;
 using KariyerAI.Domain.Interfaces;
-using KariyerAI.Domain.ValueObjects;
 
 namespace KariyerAI.Application.Services;
 
 public class QualityScoreCalculator
 {
+    private readonly IEnumerable<IQualityRule> _rules;
+
+    public QualityScoreCalculator(IEnumerable<IQualityRule> rules)
+    {
+        _rules = rules;
+    }
+
     public async Task<byte> CalculateAsync(Job job, ICacheService cacheService)
     {
-        bool hasWorkType = job.WorkType.HasValue;
-        bool hasSalary = job.Salary.HasValue && job.Salary.Value > 0;
-        bool hasBenefits = !string.IsNullOrWhiteSpace(job.Benefits);
+        byte score = 0;
 
-        // Check prohibited words in real-time
-        var prohibitedWords = await cacheService.GetProhibitedWordsAsync();
-        bool hasNoProhibitedWords = true;
-
-        if (prohibitedWords.Any())
+        foreach (var rule in _rules)
         {
-            var text = $"{job.PositionTitle} {job.Description}".ToLowerInvariant();
-            hasNoProhibitedWords = !prohibitedWords.Any(w => text.Contains(w.ToLowerInvariant()));
+            if (await rule.IsSatisfiedAsync(job, cacheService))
+            {
+                score += rule.Score;
+            }
         }
 
-        // Update the flag on entity
-        job.HasProhibitedWord = !hasNoProhibitedWords;
-
-        return QualityScore.Calculate(hasWorkType, hasSalary, hasBenefits, hasNoProhibitedWords);
+        return score;
     }
 }

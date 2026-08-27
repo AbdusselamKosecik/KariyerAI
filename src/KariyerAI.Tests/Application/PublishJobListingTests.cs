@@ -3,6 +3,7 @@ using KariyerAI.Application.Common.Exceptions;
 using KariyerAI.Application.Common.Interfaces;
 using KariyerAI.Application.JobListings.Commands;
 using KariyerAI.Application.Services;
+using KariyerAI.Application.Services.QualityRules;
 using KariyerAI.Domain.Entities;
 using KariyerAI.Domain.Enums;
 using KariyerAI.Domain.Interfaces;
@@ -31,7 +32,13 @@ public class PublishJobListingTests : IDisposable
             .Setup(x => x.GetProhibitedWordsAsync())
             .ReturnsAsync(Enumerable.Empty<string>());
 
-        var qualityScoreCalculator = new QualityScoreCalculator();
+        var qualityScoreCalculator = new QualityScoreCalculator(new IQualityRule[]
+        {
+            new WorkTypeRule(),
+            new SalaryRule(),
+            new BenefitsRule(),
+            new ProhibitedWordsRule()
+        });
 
         _handler = new PublishJobListingCommandHandler(
             _dbContext,

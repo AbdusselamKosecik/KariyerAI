@@ -2,6 +2,7 @@ using FluentValidation;
 using KariyerAI.Application.Common.Behaviours;
 using KariyerAI.Application.DomainEvents;
 using KariyerAI.Application.Services;
+using KariyerAI.Application.Services.QualityRules;
 using KariyerAI.Domain.Common;
 using KariyerAI.Domain.Entities;
 using Mapster;
@@ -29,6 +30,10 @@ public static class DependencyInjection
 
         services.AddValidatorsFromAssembly(assembly);
 
+        services.AddScoped<IQualityRule, WorkTypeRule>();
+        services.AddScoped<IQualityRule, SalaryRule>();
+        services.AddScoped<IQualityRule, BenefitsRule>();
+        services.AddScoped<IQualityRule, ProhibitedWordsRule>();
         services.AddScoped<QualityScoreCalculator>();
         services.AddScoped<ProhibitedWordScanService>();
 
